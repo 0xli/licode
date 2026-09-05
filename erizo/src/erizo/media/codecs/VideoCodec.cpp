@@ -58,8 +58,9 @@ int VideoEncoder::initEncoder(const VideoCodecInfo& info) {
   coder_context_->qmin = 0;
   coder_context_->qmax = 40;  // rc_quantifiers
   coder_context_->profile = 3;
-  // coder_context_->frame_skip_threshold = 30;
+#if LIBAVCODEC_VERSION_MAJOR < 57
   coder_context_->rc_buffer_aggressivity = 0.95;
+#endif
   // coder_context_->rc_buffer_size = coder_context_->bit_rate;
   // coder_context_->rc_initial_buffer_occupancy = coder_context_->bit_rate / 2;
   coder_context_->rc_initial_buffer_occupancy = 500;
@@ -132,8 +133,9 @@ void VideoEncoder::restartContext() {
   next_coder_context_->qmin = 0;
   next_coder_context_->qmax = 40;  // rc_quantifiers
   next_coder_context_->profile = 3;
-  // next_coder_context_->frame_skip_threshold = 30;
+#if LIBAVCODEC_VERSION_MAJOR < 57
   next_coder_context_->rc_buffer_aggressivity = 0.95;
+#endif
   // next_coder_context_->rc_buffer_size = next_coder_context_->bit_rate;
   // next_coder_context_->rc_initial_buffer_occupancy = next_coder_context_->bit_rate / 2;
   next_coder_context_->rc_initial_buffer_occupancy = 500;

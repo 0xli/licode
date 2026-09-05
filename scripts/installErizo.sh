@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export NODE_OPTIONS=--openssl-legacy-provider
 
 set -e
 
@@ -76,7 +77,7 @@ install_erizo_release(){
   cd $ROOT/erizo
   echo 'Installing erizo...'
   ./generateProject.sh -r
-  ./buildProject.sh $FAST_MAKE
+  ./buildProject.sh erizo $FAST_MAKE
   if [ "$DELETE_OBJECT_FILES" == "true" ]; then
     ./cleanObjectFiles.sh
   fi
@@ -89,7 +90,7 @@ install_erizo(){
   echo 'Installing erizo...'
   cd $ROOT/erizo
   ./generateProject.sh
-  ./buildProject.sh $FAST_MAKE
+  ./buildProject.sh erizo $FAST_MAKE
   if [ "$DELETE_OBJECT_FILES" == "true" ]; then
     ./cleanObjectFiles.sh
   fi

@@ -511,8 +511,6 @@ void LibNiceConnection::getCandidate(uint stream_id, uint component_id, const st
         cand_info.hostType = PRFLX;
         break;
       case NICE_CANDIDATE_TYPE_RELAYED:
-        char turnAddres[NICE_ADDRESS_STRING_LEN];
-        nice_address_to_string(&cand->turn->server, turnAddres);
         cand_info.hostType = RELAY;
         cand_info.rAddress = std::string(baseAddress);
         cand_info.rPort = nice_address_get_port(&cand->base_addr);

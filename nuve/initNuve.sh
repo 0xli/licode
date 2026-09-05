@@ -12,7 +12,7 @@ CURRENT_DIR=`pwd`
 . $NVM_CHECK
 
 cd $PATHNAME/nuveAPI
-
+nvm use
 node nuve.js &
 
 cd $CURRENT_DIR

@@ -21,7 +21,7 @@ check_version(){
   then
      gcc_version=10
   else
-     gcc_version=5
+     gcc_version=12
   fi
 }
 
