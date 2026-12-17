@@ -80,7 +80,7 @@ set (BOOST_LIBS thread regex system)
 find_package(Boost)
 include_directories(${Boost_INCLUDE_DIRS})
 # Adding  -Wno-error=attributes for libav - an update should fix it 
-set(ERIZO_CMAKE_CXX_FLAGS "${ERIZO_CMAKE_CXX_FLAGS}  -Wno-error=attributes -Wunused-but-set-variable -DBOOST_THREAD_PROVIDES_FUTURE -DBOOST_THREAD_PROVIDES_FUTURE_CONTINUATION -DBOOST_THREAD_PROVIDES_FUTURE_WHEN_ALL_WHEN_ANY -DPIX_FMT_YUV420P=AV_PIX_FMT_YUV420P -DCODEC_FLAG_GLOBAL_HEADER=AV_CODEC_FLAG_GLOBAL_HEADER -D__STDC_CONSTANT_MACROS")
+set(ERIZO_CMAKE_CXX_FLAGS "${ERIZO_CMAKE_CXX_FLAGS} -Wno-error=attributes -Wunused-but-set-variable -DBOOST_THREAD_PROVIDES_FUTURE -DBOOST_THREAD_PROVIDES_FUTURE_CONTINUATION -DBOOST_THREAD_PROVIDES_FUTURE_WHEN_ALL_WHEN_ANY -D__STDC_CONSTANT_MACROS")
 # GTHREAD
 find_library(GTHREAD gthread-2.0 HINTS "${THIRD_PARTY_LIB}")
 test_lib(${GTHREAD})
@@ -99,16 +99,10 @@ test_lib(${SSL})
 find_library(CRYPTO crypto HINTS "${THIRD_PARTY_LIB}")
 test_lib(${CRYPTO})
 
-# Libav
-find_library(AVUTIL avutil HINTS "${THIRD_PARTY_LIB}")
-test_lib(${AVUTIL})
-set (LIBS ${AVUTIL})
-find_library(AVCODEC avcodec HINTS "${THIRD_PARTY_LIB}")
-test_lib(${AVCODEC})
-set (LIBS ${LIBS} ${AVCODEC})
-find_library(AVFORMAT avformat HINTS "${THIRD_PARTY_LIB}")
-test_lib(${AVFORMAT})
-set (LIBS ${LIBS} ${AVFORMAT})
+# FFmpeg
+find_package(FFmpeg REQUIRED)
+include_directories(${FFMPEG_INCLUDE_DIRS})
+set(LIBS ${FFMPEG_LIBRARIES})
 
 # LOG4CXX
 # find_package(log4cxx)

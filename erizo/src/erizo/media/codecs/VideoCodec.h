@@ -42,7 +42,7 @@ class VideoEncoder {
   void maybeSwapContext();
 
  private:
-  AVCodec* vCoder;
+  const AVCodec* vCoder;
   AVCodecContext* coder_context_, *next_coder_context_;
   AVFrame* cPicture;
   bool keyframe_requested_;
@@ -59,12 +59,13 @@ class VideoDecoder {
   virtual ~VideoDecoder();
   int initDecoder(const VideoCodecInfo& info);
   int initDecoder(AVCodecContext* context);
+  int initDecoder(const AVCodecParameters* codecpar);
   int decodeVideo(unsigned char* inBuff, int inBuffLen,
       unsigned char* outBuff, int outBuffLen, int* gotFrame);
   int closeDecoder();
 
  private:
-  AVCodec* vDecoder;
+  const AVCodec* vDecoder;
   bool initWithContext_;
   AVCodecContext* vDecoderContext;
   AVFrame* dPicture;

@@ -1,5 +1,11 @@
 #include "media/ExternalOutput.h"
 
+extern "C" {
+#include <libavutil/channel_layout.h>
+#include <libavutil/intreadwrite.h>
+#include <libavutil/mathematics.h>
+}
+
 #include <sys/time.h>
 
 #include <string>
@@ -9,7 +15,6 @@
 
 #include "lib/ClockUtils.h"
 
-#include "./WebRtcConnection.h"
 #include "rtp/RtpHeaders.h"
 #include "rtp/RtpVP8Parser.h"
 
@@ -25,19 +30,18 @@ ExternalOutput::ExternalOutput(std::shared_ptr<Worker> worker, const std::string
                                const std::vector<RtpMap> rtp_mappings,
                                const std::vector<erizo::ExtMap> ext_mappings, bool hasAudio, bool hasVideo)
   : worker_{worker}, pipeline_{Pipeline::create()}, audio_queue_{5.0, 10.0}, video_queue_{5.0, 10.0},
-    inited_{false}, video_stream_{nullptr},
-    audio_stream_{nullptr}, video_source_ssrc_{0},
+    recording_{false}, inited_{false}, closed_{false}, video_stream_{nullptr},
+    audio_stream_{nullptr}, context_{nullptr}, output_url_{output_url}, header_written_{false},
+    video_source_ssrc_{0},
     first_video_timestamp_{-1}, first_audio_timestamp_{-1},
     first_data_received_{}, video_offset_ms_{-1}, audio_offset_ms_{-1},
+    last_video_sequence_number_{0}, last_audio_sequence_number_{0},
     need_to_send_fir_{true}, rtp_mappings_{rtp_mappings}, hasAudio_{hasAudio}, hasVideo_{hasVideo},
     video_codec_{AV_CODEC_ID_NONE}, audio_codec_{AV_CODEC_ID_NONE},
     pipeline_initialized_{false}, ext_processor_{ext_mappings}
      {
-  ELOG_DEBUG("Creating output to %s", output_url.c_str());
+  ELOG_DEBUG("Creating output to %s", output_url_.c_str());
   ELOG_DEBUG("Has audio %d has video %d", hasAudio, hasVideo);
-  // TODO(pedro): these should really only be called once per application run
-  av_register_all();
-  avcodec_register_all();
 
   stats_ = std::make_shared<Stats>();
   quality_manager_ = std::make_shared<QualityManager>();
@@ -55,16 +59,12 @@ ExternalOutput::ExternalOutput(std::shared_ptr<Worker> worker, const std::string
     }
   }
 
-  context_ = avformat_alloc_context();
-  if (context_ == nullptr) {
-    ELOG_ERROR("Error allocating memory for IO context");
-  } else {
-    output_url.copy(context_->filename, sizeof(context_->filename), 0);
-
-    context_->oformat = av_guess_format(nullptr,  context_->filename, nullptr);
-    if (!context_->oformat) {
-      ELOG_ERROR("Error guessing format %s", context_->filename);
-    }
+  int alloc_res = avformat_alloc_output_context2(&context_, nullptr, nullptr, output_url_.c_str());
+  if (alloc_res < 0 || context_ == nullptr) {
+    char errbuff[256];
+    av_strerror(alloc_res, errbuff, sizeof(errbuff));
+    ELOG_ERROR("Error allocating output format context for %s: %s", output_url_.c_str(), errbuff);
+    context_ = nullptr;
   }
 
   // Set a fixed extension map to parse video orientation
@@ -93,6 +93,15 @@ bool ExternalOutput::init() {
 
 ExternalOutput::~ExternalOutput() {
   ELOG_DEBUG("Destructing");
+  if (recording_) {
+    syncClose();
+  } else if (context_ != nullptr) {
+    if (!(context_->oformat && (context_->oformat->flags & AVFMT_NOFILE))) {
+      avio_closep(&context_->pb);
+    }
+    avformat_free_context(context_);
+    context_ = nullptr;
+  }
 }
 
 boost::future<void> ExternalOutput::close() {
@@ -107,29 +116,28 @@ void ExternalOutput::syncClose() {
     return;
   }
   recording_ = false;
-  // Stop our thread so we can safely nuke libav stuff and close our
-  // our file.
+  // Stop our thread so we can safely flush and close our FFmpeg output context.
   cond_.notify_one();
-  thread_.join();
-
-  if (context_ != nullptr && (audio_stream_ != nullptr || video_stream_ != nullptr)) {
-      av_write_trailer(context_);
+  if (thread_.joinable()) {
+    thread_.join();
   }
 
-  if (video_stream_ && video_stream_->codec != nullptr) {
-      avcodec_close(video_stream_->codec);
-  }
-
-  if (audio_stream_ && audio_stream_->codec != nullptr) {
-      avcodec_close(audio_stream_->codec);
+  if (context_ != nullptr && header_written_) {
+    av_interleaved_write_frame(context_, nullptr);
+    av_write_trailer(context_);
+    header_written_ = false;
   }
 
   if (context_ != nullptr) {
-      avio_close(context_->pb);
-      avformat_free_context(context_);
-      context_ = nullptr;
+    if (!(context_->oformat && (context_->oformat->flags & AVFMT_NOFILE))) {
+      avio_closep(&context_->pb);
+    }
+    avformat_free_context(context_);
+    context_ = nullptr;
   }
 
+  video_stream_ = nullptr;
+  audio_stream_ = nullptr;
   pipeline_initialized_ = false;
   closed_ = true;
 
@@ -178,34 +186,55 @@ void ExternalOutput::writeAudioData(char* buf, int len) {
 
   initContext();
 
-  if (audio_stream_ == nullptr) {
+  if (!header_written_ || audio_stream_ == nullptr) {
       // not yet.
       return;
   }
 
-  long long current_timestamp = head->getTimestamp();  // NOLINT
+  int payload_len = len - head->getHeaderLength();
+  if (payload_len <= 0) {
+      return;
+  }
+
+  int64_t current_timestamp = head->getTimestamp();
   if (current_timestamp - first_audio_timestamp_ < 0) {
       // we wrapped.  add 2^32 to correct this. We only handle a single wrap around
       // since that's 13 hours of recording, minimum.
-      current_timestamp += 0xFFFFFFFF;
+      current_timestamp += 0x100000000LL;
   }
 
-  long long timestamp_to_write = (current_timestamp - first_audio_timestamp_) /  // NOLINT
-                                    (audio_stream_->codec->sample_rate / audio_stream_->time_base.den);
-  // generally 48000 / 1000 for the denominator portion, at least for opus
+  int sample_rate = audio_stream_->codecpar->sample_rate > 0
+      ? audio_stream_->codecpar->sample_rate
+      : (audio_map_.clock_rate > 0 ? static_cast<int>(audio_map_.clock_rate) : 48000);
+  int64_t timestamp_to_write = av_rescale_q(
+      current_timestamp - first_audio_timestamp_,
+      AVRational{1, sample_rate},
+      audio_stream_->time_base);
   // Adjust for our start time offset
+  if (audio_offset_ms_ > 0) {
+    timestamp_to_write += av_rescale_q(
+        audio_offset_ms_,
+        AVRational{1, 1000},
+        audio_stream_->time_base);
+  }
 
-  // in practice, our timebase den is 1000, so this operation is a no-op.
-  timestamp_to_write += audio_offset_ms_ / (1000 / audio_stream_->time_base.den);
-
-  AVPacket av_packet;
-  av_init_packet(&av_packet);
-  av_packet.data = reinterpret_cast<uint8_t*>(buf) + head->getHeaderLength();
-  av_packet.size = len - head->getHeaderLength();
-  av_packet.pts = timestamp_to_write;
+  AVPacket* av_packet = av_packet_alloc();
+  if (av_packet == nullptr) {
+    ELOG_ERROR("Error allocating audio AVPacket");
+    return;
+  }
+  if (av_new_packet(av_packet, payload_len) < 0) {
+    ELOG_ERROR("Error allocating audio packet buffer");
+    av_packet_free(&av_packet);
+    return;
+  }
+  memcpy(av_packet->data, reinterpret_cast<uint8_t*>(buf) + head->getHeaderLength(), payload_len);
+  av_packet->pts = timestamp_to_write;
+  av_packet->dts = timestamp_to_write;
   // Audio-only files put this stream at index 0. A hardcoded 1 drops every sample.
-  av_packet.stream_index = audio_stream_->index;
-  av_interleaved_write_frame(context_, &av_packet);   // takes ownership of the packet
+  av_packet->stream_index = audio_stream_->index;
+  av_interleaved_write_frame(context_, av_packet);
+  av_packet_free(&av_packet);
 }
 
 void ExternalOutput::writeVideoData(char* buf, int len) {
@@ -268,35 +297,62 @@ void ExternalOutput::maybeWriteVideoPacket(char* buf, int len) {
   bool deliver = depacketizer_->processPacket();
 
   initContext();
-  if (video_stream_ == nullptr) {
+  if (!header_written_ || video_stream_ == nullptr) {
     // could not init our context yet.
     return;
   }
 
   if (deliver) {
-    long long current_timestamp = head->getTimestamp();  // NOLINT
+    int frame_size = depacketizer_->frameSize();
+    unsigned char* frame_data = depacketizer_->frame();
+    if (frame_size <= 0 || frame_data == nullptr) {
+      depacketizer_->reset();
+      return;
+    }
+
+    int64_t current_timestamp = head->getTimestamp();
     if (current_timestamp - first_video_timestamp_ < 0) {
       // we wrapped.  add 2^32 to correct this.
       // We only handle a single wrap around since that's ~13 hours of recording, minimum.
-      current_timestamp += 0xFFFFFFFF;
+      current_timestamp += 0x100000000LL;
     }
 
     // All of our video offerings are using a 90khz clock.
-    long long timestamp_to_write = (current_timestamp - first_video_timestamp_) /  // NOLINT
-                                              (video_map_.clock_rate / video_stream_->time_base.den);
+    int clock_rate = video_map_.clock_rate > 0 ? static_cast<int>(video_map_.clock_rate) : 90000;
+    int64_t timestamp_to_write = av_rescale_q(
+        current_timestamp - first_video_timestamp_,
+        AVRational{1, clock_rate},
+        video_stream_->time_base);
 
     // Adjust for our start time offset
+    if (video_offset_ms_ > 0) {
+      timestamp_to_write += av_rescale_q(
+          video_offset_ms_,
+          AVRational{1, 1000},
+          video_stream_->time_base);
+    }
 
-    // in practice, our timebase den is 1000, so this operation is a no-op.
-    timestamp_to_write += video_offset_ms_ / (1000 / video_stream_->time_base.den);
-
-    AVPacket av_packet;
-    av_init_packet(&av_packet);
-    av_packet.data = depacketizer_->frame();
-    av_packet.size = depacketizer_->frameSize();
-    av_packet.pts = timestamp_to_write;
-    av_packet.stream_index = 0;
-    av_interleaved_write_frame(context_, &av_packet);   // takes ownership of the packet
+    AVPacket* av_packet = av_packet_alloc();
+    if (av_packet != nullptr && av_new_packet(av_packet, frame_size) == 0) {
+      memcpy(av_packet->data, frame_data, frame_size);
+      av_packet->pts = timestamp_to_write;
+      av_packet->dts = timestamp_to_write;
+      bool is_keyframe = false;
+      if (video_codec_ == AV_CODEC_ID_VP8) {
+        // RFC 6386 section 9.1: bit 0 of the 3-byte frame tag is 0 for keyframes.
+        is_keyframe = ((frame_data[0] & 0x01) == 0);
+      } else {
+        is_keyframe = depacketizer_->isKeyframe();
+      }
+      if (is_keyframe) {
+        av_packet->flags |= AV_PKT_FLAG_KEY;
+      }
+      av_packet->stream_index = video_stream_->index;
+      av_interleaved_write_frame(context_, av_packet);
+    }
+    if (av_packet != nullptr) {
+      av_packet_free(&av_packet);
+    }
     depacketizer_->reset();
   }
 }
@@ -369,83 +425,109 @@ int ExternalOutput::deliverEvent_(MediaEventPtr event) {
 }
 
 bool ExternalOutput::initContext() {
+  if (header_written_) {
+    return true;
+  }
+
+  if (context_ == nullptr || context_->oformat == nullptr) {
+    return false;
+  }
+
   bool init_video = false;
   bool init_audio = false;
 
   if (hasVideo_ && video_codec_ == AV_CODEC_ID_NONE) {
-      return false;
+    return false;
   }
 
   if (hasAudio_ && audio_codec_ == AV_CODEC_ID_NONE) {
-      return false;
+    return false;
   }
 
   if (hasVideo_ && video_stream_ == nullptr) {
-    AVCodec* video_codec = avcodec_find_encoder(video_codec_);
-    if (video_codec == nullptr) {
-      ELOG_ERROR("Could not find video codec");
+    video_stream_ = avformat_new_stream(context_, nullptr);
+    if (video_stream_ == nullptr) {
+      ELOG_ERROR("Could not allocate video stream");
       return false;
     }
     init_video = true;
     need_to_send_fir_ = true;
     video_queue_.setTimebase(video_map_.clock_rate);
-    video_stream_ = avformat_new_stream(context_, video_codec);
-    video_stream_->id = 0;
-    video_stream_->codec->codec_id = video_codec_;
-    video_stream_->codec->width = 640;
-    video_stream_->codec->height = 480;
+    video_stream_->id = video_stream_->index;
+    video_stream_->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    video_stream_->codecpar->codec_id = video_codec_;
+    video_stream_->codecpar->width = 640;
+    video_stream_->codecpar->height = 480;
+    video_stream_->codecpar->format = AV_PIX_FMT_YUV420P;
     video_stream_->time_base = (AVRational) { 1, 30 };
     video_stream_->metadata = genVideoMetadata();
-    // A decent guess here suffices; if processing the file with ffmpeg,
-    // use -vsync 0 to force it not to duplicate frames.
-    video_stream_->codec->pix_fmt = PIX_FMT_YUV420P;
-    if (context_->oformat->flags & AVFMT_GLOBALHEADER) {
-      video_stream_->codec->flags |= CODEC_FLAG_GLOBAL_HEADER;
-    }
-    context_->oformat->flags |= AVFMT_VARIABLE_FPS;
-    context_->streams[0] = video_stream_;
   }
 
   if (hasAudio_ && audio_stream_ == nullptr) {
-    AVCodec* audio_codec = avcodec_find_encoder(audio_codec_);
-    if (audio_codec == nullptr) {
-      ELOG_ERROR("Could not find audio codec");
+    audio_stream_ = avformat_new_stream(context_, nullptr);
+    if (audio_stream_ == nullptr) {
+      ELOG_ERROR("Could not allocate audio stream");
       return false;
     }
     init_audio = true;
-    audio_stream_ = avformat_new_stream(context_, audio_codec);
-    audio_stream_->id = 1;
-    audio_stream_->codec->codec_id = audio_codec_;
-    audio_stream_->codec->sample_rate = audio_map_.clock_rate;
-    audio_stream_->time_base = (AVRational) { 1, audio_stream_->codec->sample_rate };
-    audio_stream_->codec->channels = audio_map_.channels;
-    if (context_->oformat->flags & AVFMT_GLOBALHEADER) {
-      audio_stream_->codec->flags |= CODEC_FLAG_GLOBAL_HEADER;
-    }
+    // Audio-only files do not add a dummy video stream, keeping audio at index 0.
+    audio_stream_->id = audio_stream_->index;
+    audio_stream_->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+    audio_stream_->codecpar->codec_id = audio_codec_;
+    int sample_rate = audio_map_.clock_rate > 0
+        ? static_cast<int>(audio_map_.clock_rate)
+        : (audio_codec_ == AV_CODEC_ID_OPUS ? 48000 : 8000);
+    int nb_channels = audio_map_.channels > 0
+        ? static_cast<int>(audio_map_.channels)
+        : (audio_codec_ == AV_CODEC_ID_OPUS ? 2 : 1);
+    audio_stream_->codecpar->sample_rate = sample_rate;
+    av_channel_layout_default(&audio_stream_->codecpar->ch_layout, nb_channels);
+    audio_stream_->time_base = (AVRational) { 1, sample_rate };
 
-    if (!hasVideo_) {
-        // A codec-less dummy video stream makes avformat_write_header fail on
-        // current libav, which left audio-only recordings as a 0-byte mkv.
-        audio_stream_->codec->flags |= CODEC_FLAG_GLOBAL_HEADER;
-        context_->streams[0] = audio_stream_;
-    } else {
-        context_->streams[1] = audio_stream_;
+    if (audio_codec_ == AV_CODEC_ID_OPUS) {
+      // RFC 7845 OpusHead (19 bytes) for compliant Matroska A_OPUS CodecPrivate.
+      constexpr int kOpusHeadSize = 19;
+      uint8_t* extradata = reinterpret_cast<uint8_t*>(
+          av_mallocz(kOpusHeadSize + AV_INPUT_BUFFER_PADDING_SIZE));
+      if (extradata != nullptr) {
+        memcpy(extradata, "OpusHead", 8);
+        extradata[8] = 1;  // version
+        extradata[9] = static_cast<uint8_t>(nb_channels);
+        AV_WL16(extradata + 10, 0);  // pre-skip
+        AV_WL32(extradata + 12, static_cast<uint32_t>(sample_rate));
+        AV_WL16(extradata + 16, 0);  // output gain
+        extradata[18] = 0;  // channel mapping family
+        audio_stream_->codecpar->extradata = extradata;
+        audio_stream_->codecpar->extradata_size = kOpusHeadSize;
+      }
     }
   }
 
-  if ( init_audio || init_video ) {
-    if (avio_open(&context_->pb, context_->filename, AVIO_FLAG_WRITE) < 0) {
-      ELOG_ERROR("Error opening output file");
-      return false;
+  if (init_audio || init_video) {
+    if (!(context_->oformat->flags & AVFMT_NOFILE)) {
+      int open_res = avio_open(&context_->pb, output_url_.c_str(), AVIO_FLAG_WRITE);
+      if (open_res < 0) {
+        char errbuff[256];
+        av_strerror(open_res, errbuff, sizeof(errbuff));
+        ELOG_ERROR("Error opening output file %s: %s", output_url_.c_str(), errbuff);
+        return false;
+      }
     }
 
-    if (avformat_write_header(context_, nullptr) < 0) {
-      ELOG_ERROR("Error writing header");
+    int hdr_res = avformat_write_header(context_, nullptr);
+    if (hdr_res < 0) {
+      char errbuff[256];
+      av_strerror(hdr_res, errbuff, sizeof(errbuff));
+      ELOG_ERROR("Error writing header for %s: %s", output_url_.c_str(), errbuff);
+      if (!(context_->oformat->flags & AVFMT_NOFILE)) {
+        avio_closep(&context_->pb);
+      }
       return false;
     }
+    header_written_ = true;
   }
 
-  return true;
+  return header_written_;
 }
 
 void ExternalOutput::queueData(char* buffer, int length, packetType type) {
@@ -471,7 +553,7 @@ void ExternalOutput::queueData(char* buffer, int length, packetType type) {
     uint8_t payloadtype = h->getPayloadType();
     if (video_offset_ms_ == -1) {
       video_offset_ms_ = ClockUtils::durationToMs(clock::now() - first_data_received_);
-      ELOG_DEBUG("File %s, video offset msec: %llu", context_->filename, video_offset_ms_);
+      ELOG_DEBUG("File %s, video offset msec: %llu", output_url_.c_str(), video_offset_ms_);
       video_queue_.setTimebase(video_maps_[payloadtype].clock_rate);
     }
 
@@ -507,7 +589,7 @@ void ExternalOutput::queueData(char* buffer, int length, packetType type) {
   } else {
     if (audio_offset_ms_ == -1) {
       audio_offset_ms_ = ClockUtils::durationToMs(clock::now() - first_data_received_);
-      ELOG_DEBUG("File %s, audio offset msec: %llu", context_->filename, audio_offset_ms_);
+      ELOG_DEBUG("File %s, audio offset msec: %llu", output_url_.c_str(), audio_offset_ms_);
 
       // Let's also take a moment to set our audio queue timebase.
       RtpHeader* h = reinterpret_cast<RtpHeader*>(buffer);

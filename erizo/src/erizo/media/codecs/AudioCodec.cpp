@@ -1,7 +1,12 @@
 /**
- * AudioCodec.pp
+ * AudioCodec.cpp
  */
 #include "media/codecs/AudioCodec.h"
+
+extern "C" {
+#include <libavutil/channel_layout.h>
+#include <libavutil/samplefmt.h>
+}
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,15 +23,25 @@ DEFINE_LOGGER(AudioDecoder, "media.codecs.AudioDecoder");
 inline AVCodecID AudioCodecID2ffmpegDecoderID(AudioCodecID codec) {
   switch (codec) {
     case AUDIO_CODEC_PCM_U8: return AV_CODEC_ID_PCM_U8;
+    case AUDIO_CODEC_OPUS: return AV_CODEC_ID_OPUS;
     case AUDIO_CODEC_VORBIS: return AV_CODEC_ID_VORBIS;
     default: return AV_CODEC_ID_PCM_U8;
   }
 }
 
+inline AVSampleFormat AudioCodecID2SampleFmt(AudioCodecID codec) {
+  switch (codec) {
+    case AUDIO_CODEC_PCM_U8: return AV_SAMPLE_FMT_U8;
+    case AUDIO_CODEC_VORBIS: return AV_SAMPLE_FMT_FLTP;
+    case AUDIO_CODEC_OPUS: return AV_SAMPLE_FMT_FLT;
+    default: return AV_SAMPLE_FMT_U8;
+  }
+}
+
 AudioEncoder::AudioEncoder() {
-  aCoder_ = NULL;
-  aCoderContext_ = NULL;
-  aFrame_ = NULL;
+  aCoder_ = nullptr;
+  aCoderContext_ = nullptr;
+  aFrame_ = nullptr;
 }
 
 AudioEncoder::~AudioEncoder() {
@@ -48,15 +63,19 @@ int AudioEncoder::initEncoder(const AudioCodecInfo& mediaInfo) {
     return false;
   }
 
-  aCoderContext_->sample_fmt = AV_SAMPLE_FMT_FLT;
-  // aCoderContext_->bit_rate = mediaInfo.bitRate;
-  aCoderContext_->sample_rate = 8 /*mediaInfo.sampleRate*/;
-  aCoderContext_->channels = 1;
+  aCoderContext_->sample_fmt = AudioCodecID2SampleFmt(mediaInfo.codec);
+  if (mediaInfo.bitRate > 0) {
+    aCoderContext_->bit_rate = mediaInfo.bitRate;
+  }
+  aCoderContext_->sample_rate = mediaInfo.sampleRate > 0 ? mediaInfo.sampleRate : 8000;
+  av_channel_layout_default(&aCoderContext_->ch_layout, 1);
+
   char errbuff[500];
-  int res = avcodec_open2(aCoderContext_, aCoder_, NULL);
+  int res = avcodec_open2(aCoderContext_, aCoder_, nullptr);
   if (res != 0) {
-    av_strerror(res, reinterpret_cast<char*>(&errbuff), 500);
-    ELOG_DEBUG("fail when opening input %s", errbuff);
+    av_strerror(res, errbuff, sizeof(errbuff));
+    ELOG_DEBUG("fail when opening audio encoder %s", errbuff);
+    avcodec_free_context(&aCoderContext_);
     return -1;
   }
   ELOG_DEBUG("Init audioEncoder end");
@@ -64,68 +83,107 @@ int AudioEncoder::initEncoder(const AudioCodecInfo& mediaInfo) {
 }
 
 int AudioEncoder::encodeAudio(unsigned char* inBuffer, int nSamples, AVPacket* pkt) {
-  AVFrame *frame = av_frame_alloc();
+  if (!aCoderContext_ || !pkt) {
+    ELOG_ERROR("audio encoder not initialized or null packet");
+    return -1;
+  }
+
+  AVFrame* frame = av_frame_alloc();
   if (!frame) {
     ELOG_ERROR("could not allocate audio frame");
     return 0;
   }
-  int ret, got_output, buffer_size;
 
-  frame->nb_samples = aCoderContext_->frame_size;
+  int frame_samples = aCoderContext_->frame_size > 0 ? aCoderContext_->frame_size : nSamples;
+  if (frame_samples <= 0) {
+    av_frame_free(&frame);
+    return 0;
+  }
+
+  frame->nb_samples = frame_samples;
   frame->format = aCoderContext_->sample_fmt;
-  // frame->channel_layout = aCoderContext_->channel_layout;
+  int ret = av_channel_layout_copy(&frame->ch_layout, &aCoderContext_->ch_layout);
+  if (ret < 0) {
+    ELOG_ERROR("could not copy audio channel layout");
+    av_frame_free(&frame);
+    return 0;
+  }
 
-  /* the codec gives us the frame size, in samples,
-   * we calculate the size of the samples buffer in bytes */
   ELOG_DEBUG("channels %d, frame_size %d, sample_fmt %d",
-      aCoderContext_->channels, aCoderContext_->frame_size,
+      aCoderContext_->ch_layout.nb_channels, frame_samples,
       aCoderContext_->sample_fmt);
-  buffer_size = av_samples_get_buffer_size(NULL, aCoderContext_->channels,
-      aCoderContext_->frame_size, aCoderContext_->sample_fmt, 0);
-  uint16_t* samples = reinterpret_cast<uint16_t*>(malloc(buffer_size));
-  if (!samples) {
-    ELOG_ERROR("could not allocate %d bytes for samples buffer", buffer_size);
+
+  ret = av_frame_get_buffer(frame, 0);
+  if (ret < 0) {
+    ELOG_ERROR("could not allocate audio frame buffers");
+    av_frame_free(&frame);
     return 0;
   }
-  /* setup the data pointers in the AVFrame */
-  ret = avcodec_fill_audio_frame(frame, aCoderContext_->channels,
-      aCoderContext_->sample_fmt, (const uint8_t*) samples, buffer_size,
-      0);
+
+  ret = av_frame_make_writable(frame);
   if (ret < 0) {
-      free(samples);
-      ELOG_ERROR("could not setup audio frame");
+    ELOG_ERROR("could not make audio frame writable");
+    av_frame_free(&frame);
+    return 0;
+  }
+
+  if (inBuffer != nullptr) {
+    int nb_channels = aCoderContext_->ch_layout.nb_channels;
+    int plane_size = 0;
+    int buffer_size = av_samples_get_buffer_size(&plane_size, nb_channels,
+        frame_samples, aCoderContext_->sample_fmt, 1);
+    if (buffer_size < 0) {
+      ELOG_ERROR("could not compute audio sample buffer size");
+      av_frame_free(&frame);
       return 0;
+    }
+    if (av_sample_fmt_is_planar(aCoderContext_->sample_fmt)) {
+      for (int ch = 0; ch < nb_channels; ++ch) {
+        memcpy(frame->extended_data[ch], inBuffer + ch * plane_size, plane_size);
+      }
+    } else {
+      memcpy(frame->extended_data[0], inBuffer, buffer_size);
+    }
   }
 
-  ret = avcodec_encode_audio2(aCoderContext_, pkt, frame, &got_output);
+  ret = avcodec_send_frame(aCoderContext_, frame);
+  av_frame_free(&frame);
   if (ret < 0) {
-    ELOG_ERROR("error encoding audio frame");
-    free(samples);
+    ELOG_ERROR("error sending audio frame to encoder");
     return 0;
   }
-  if (got_output) {
-    // fwrite(pkt.data, 1, pkt.size, f);
-    ELOG_DEBUG("Got OUTPUT");
+
+  ret = avcodec_receive_packet(aCoderContext_, pkt);
+  if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+    return 0;
+  }
+  if (ret < 0) {
+    ELOG_ERROR("error receiving encoded audio packet");
+    return 0;
   }
 
-  return ret;
+  ELOG_DEBUG("Got OUTPUT size %d", pkt->size);
+  return pkt->size;
 }
 
 int AudioEncoder::closeEncoder() {
-  if (aCoderContext_ != NULL) {
-    avcodec_close(aCoderContext_);
+  if (aCoderContext_ != nullptr) {
+    if (avcodec_is_open(aCoderContext_)) {
+      avcodec_send_frame(aCoderContext_, nullptr);
+    }
+    avcodec_free_context(&aCoderContext_);
   }
-  if (aFrame_ != NULL) {
+  if (aFrame_ != nullptr) {
     av_frame_free(&aFrame_);
   }
+  aCoder_ = nullptr;
   return 0;
 }
 
-
 AudioDecoder::AudioDecoder() {
-  aDecoder_ = NULL;
-  aDecoderContext_ = NULL;
-  dFrame_ = NULL;
+  aDecoder_ = nullptr;
+  aDecoderContext_ = nullptr;
+  dFrame_ = nullptr;
 }
 
 AudioDecoder::~AudioDecoder() {
@@ -134,7 +192,7 @@ AudioDecoder::~AudioDecoder() {
 }
 
 int AudioDecoder::initDecoder(const AudioCodecInfo& info) {
-  aDecoder_ = avcodec_find_decoder(static_cast<AVCodecID>(info.codec));
+  aDecoder_ = avcodec_find_decoder(AudioCodecID2ffmpegDecoderID(info.codec));
   if (!aDecoder_) {
     ELOG_DEBUG("Audio decoder not found");
     return false;
@@ -146,98 +204,117 @@ int AudioDecoder::initDecoder(const AudioCodecInfo& info) {
     return false;
   }
 
-  aDecoderContext_->sample_fmt = AV_SAMPLE_FMT_S16;
-  aDecoderContext_->bit_rate = info.bitRate;
-  aDecoderContext_->sample_rate = info.sampleRate;
-  aDecoderContext_->channels = 1;
+  if (info.bitRate > 0) {
+    aDecoderContext_->bit_rate = info.bitRate;
+  }
+  aDecoderContext_->sample_rate = info.sampleRate > 0 ? info.sampleRate : 8000;
+  av_channel_layout_default(&aDecoderContext_->ch_layout, 1);
 
-  if (avcodec_open2(aDecoderContext_, aDecoder_, NULL) < 0) {
+  if (avcodec_open2(aDecoderContext_, aDecoder_, nullptr) < 0) {
     ELOG_DEBUG("Error opening audio decoder");
+    avcodec_free_context(&aDecoderContext_);
+    return false;
+  }
+
+  dFrame_ = av_frame_alloc();
+  if (!dFrame_) {
+    ELOG_DEBUG("Error allocating audio decoder frame");
+    avcodec_free_context(&aDecoderContext_);
     return false;
   }
   return true;
 }
 
-int AudioDecoder::initDecoder(AVCodecContext* context) {
+int AudioDecoder::initDecoder(AVCodecContext* /*context*/) {
   return 0;
 }
 
 int AudioDecoder::decodeAudio(unsigned char* inBuff, int inBuffLen,
     unsigned char* outBuff, int outBuffLen, int* gotFrame) {
-  AVPacket avpkt;
-  int outSize = 0;
+  if (gotFrame != nullptr) {
+    *gotFrame = 0;
+  }
+  if (!aDecoderContext_ || !inBuff || inBuffLen <= 0 || !outBuff || outBuffLen <= 0) {
+    return -1;
+  }
+
+  AVPacket* avpkt = av_packet_alloc();
+  if (!avpkt) {
+    return -1;
+  }
+  if (av_new_packet(avpkt, inBuffLen) < 0) {
+    av_packet_free(&avpkt);
+    return -1;
+  }
+  memcpy(avpkt->data, inBuff, inBuffLen);
+
+  int ret = avcodec_send_packet(aDecoderContext_, avpkt);
+  av_packet_free(&avpkt);
+  if (ret < 0) {
+    ELOG_DEBUG("Error sending audio packet to decoder");
+    return -1;
+  }
+
+  AVFrame* frame = dFrame_ ? dFrame_ : av_frame_alloc();
+  bool owns_local_frame = (frame != dFrame_);
+  if (!frame) {
+    return -1;
+  }
+
   int decSize = 0;
-  int len = -1;
-  uint8_t *decBuff = reinterpret_cast<uint8_t*>(malloc(16000));
-
-  av_init_packet(&avpkt);
-  avpkt.data = (unsigned char*) inBuff;
-  avpkt.size = inBuffLen;
-
-  while (avpkt.size > 0) {
-    outSize = 16000;
-
-    // Puede fallar. Cogido de libavcodec/utils.c del paso de avcodec_decode_audio3 a avcodec_decode_audio4
-    // avcodec_decode_audio3(aDecoderContext, (short*)decBuff, &outSize, &avpkt);
-
-    AVFrame frame;
-    int got_frame = 0;
-
-    //      aDecoderContext->get_buffer = avcodec_default_get_buffer;
-    //      aDecoderContext->release_buffer = avcodec_default_release_buffer;
-
-    len = avcodec_decode_audio4(aDecoderContext_, &frame, &got_frame,
-        &avpkt);
-    if (len >= 0 && got_frame) {
-      int plane_size;
-      // int planar = av_sample_fmt_is_planar(aDecoderContext->sample_fmt);
-      int data_size = av_samples_get_buffer_size(&plane_size,
-          aDecoderContext_->channels, frame.nb_samples,
-          aDecoderContext_->sample_fmt, 1);
-      if (outSize < data_size) {
-        ELOG_DEBUG("output buffer size is too small for the current frame");
-        free(decBuff);
-        return AVERROR(EINVAL);
-      }
-
-      memcpy(decBuff, frame.extended_data[0], plane_size);
-
-      /* Si hay más de un canal
-         if (planar && aDecoderContext->channels > 1) {
-         uint8_t *out = ((uint8_t *)decBuff) + plane_size;
-         for (int ch = 1; ch < aDecoderContext->channels; ch++) {
-         memcpy(out, frame.extended_data[ch], plane_size);
-         out += plane_size;
-         }
-         }
-         */
-      outSize = data_size;
-    } else {
-      outSize = 0;
+  while (true) {
+    ret = avcodec_receive_frame(aDecoderContext_, frame);
+    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+      break;
     }
-
-    if (len < 0) {
-      ELOG_DEBUG("Error al decodificar audio");
-      free(decBuff);
+    if (ret < 0) {
+      ELOG_DEBUG("Error receiving decoded audio frame");
+      if (owns_local_frame) {
+        av_frame_free(&frame);
+      } else {
+        av_frame_unref(frame);
+      }
       return -1;
     }
 
-    avpkt.size -= len;
-    avpkt.data += len;
-
-    if (outSize <= 0) {
-      continue;
+    int nb_channels = frame->ch_layout.nb_channels > 0
+        ? frame->ch_layout.nb_channels
+        : aDecoderContext_->ch_layout.nb_channels;
+    AVSampleFormat sample_fmt = static_cast<AVSampleFormat>(frame->format);
+    int plane_size = 0;
+    int data_size = av_samples_get_buffer_size(&plane_size,
+        nb_channels, frame->nb_samples, sample_fmt, 1);
+    if (data_size < 0 || decSize + data_size > outBuffLen) {
+      ELOG_DEBUG("output buffer size is too small for the current frame");
+      av_frame_unref(frame);
+      if (owns_local_frame) {
+        av_frame_free(&frame);
+      }
+      return AVERROR(EINVAL);
     }
 
-    memcpy(outBuff, decBuff, outSize);
-    outBuff += outSize;
-    decSize += outSize;
+    if (av_sample_fmt_is_planar(sample_fmt)) {
+      for (int ch = 0; ch < nb_channels; ++ch) {
+        memcpy(outBuff + decSize, frame->extended_data[ch], plane_size);
+        decSize += plane_size;
+      }
+    } else {
+      memcpy(outBuff + decSize, frame->extended_data[0], data_size);
+      decSize += data_size;
+    }
+
+    if (gotFrame != nullptr) {
+      *gotFrame = 1;
+    }
+    av_frame_unref(frame);
   }
 
-  free(decBuff);
+  if (owns_local_frame) {
+    av_frame_free(&frame);
+  }
 
-  if (outSize <= 0) {
-    ELOG_DEBUG("Error de decodificación de audio debido a tamaño incorrecto");
+  if (decSize <= 0) {
+    ELOG_DEBUG("Audio decoding produced no samples");
     return -1;
   }
 
@@ -245,12 +322,16 @@ int AudioDecoder::decodeAudio(unsigned char* inBuff, int inBuffLen,
 }
 
 int AudioDecoder::closeDecoder() {
-  if (aDecoderContext_ != NULL) {
-    avcodec_close(aDecoderContext_);
+  if (aDecoderContext_ != nullptr) {
+    if (avcodec_is_open(aDecoderContext_)) {
+      avcodec_send_packet(aDecoderContext_, nullptr);
+    }
+    avcodec_free_context(&aDecoderContext_);
   }
-  if (dFrame_ != NULL) {
+  if (dFrame_ != nullptr) {
     av_frame_free(&dFrame_);
   }
+  aDecoder_ = nullptr;
   return 0;
 }
 }  // namespace erizo

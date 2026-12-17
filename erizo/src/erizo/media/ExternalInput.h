@@ -4,17 +4,12 @@
 #include <boost/scoped_ptr.hpp>
 #include <boost/thread.hpp>
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/time.h>
 }
-
-#pragma GCC diagnostic pop
 
 #include <string>
 #include <map>
@@ -59,7 +54,7 @@ class ExternalInput : public MediaSource, public FeedbackSink, public RTPDataRec
   boost::thread thread_, encodeThread_;
   std::queue<RawDataPacket> packetQueue_;
   AVFormatContext* context_;
-  AVPacket avpacket_;
+  AVPacket* avpacket_;
   int video_stream_index_, video_time_base_;
   int audio_stream_index_, audio_time_base_;
   int bufflen_;

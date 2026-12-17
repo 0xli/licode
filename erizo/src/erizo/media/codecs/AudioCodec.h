@@ -25,7 +25,7 @@ class AudioEncoder {
   int closeEncoder();
 
  private:
-  AVCodec* aCoder_;
+  const AVCodec* aCoder_;
   AVCodecContext* aCoderContext_;
   AVFrame* aFrame_;
 };
@@ -42,7 +42,7 @@ class AudioDecoder {
   int closeDecoder();
 
  private:
-  AVCodec* aDecoder_;
+  const AVCodec* aDecoder_;
   AVCodecContext* aDecoderContext_;
   AVFrame* dFrame_;
 };
