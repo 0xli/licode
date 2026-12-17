@@ -117,9 +117,11 @@ const ecch = require('./ecCloudHandler').EcCloudHandler({ amqper });
 const nuve = require('./nuveProxy').NuveProxy({ amqper });
 const Rooms = require('./models/Room').Rooms;
 const TokenAuthenticator = require('./tokenAuthenticator.js');
+const createMeetingIceServers = require('./meetingIceServers');
 
 // Logger
 const log = logger.getLogger('ErizoController');
+const meetingIceServers = createMeetingIceServers(log);
 
 // Constants
 const SOCKET_IO_PING_INTERVAL = 10000;
@@ -361,7 +363,7 @@ const listen = () => {
           p2p: room.p2p,
           defaultVideoBW: global.config.erizoController.defaultVideoBW,
           maxVideoBW: global.config.erizoController.maxVideoBW,
-          iceServers: global.config.erizoController.iceServers });
+          iceServers: meetingIceServers(token.userName) });
         log.info('message: sent connected message');
       } catch (e) {
         log.warn('message: error creating Room or Client, error:', e,
