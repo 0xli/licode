@@ -6,6 +6,7 @@ const EventEmitter = require('events');
 const erizo = require(`./../../../erizoAPI/build/Release/${global.config.erizo.addon}`);
 const logger = require('./../../common/logger').logger;
 const SessionDescription = require('./SessionDescription');
+const Direction = require('../../common/semanticSdp/Direction');
 const SemanticSdp = require('./../../common/semanticSdp/SemanticSdp');
 const PerformanceStats = require('../../common/PerformanceStats');
 const Helpers = require('./Helpers');
@@ -228,6 +229,12 @@ class WebRtcConnection extends EventEmitter {
     this.wrtc.localDescription =
       SessionDescription.fromConnectionDescription(connectionDescription);
     const semanticSdpInfo = this.wrtc.localDescription.getSemanticSdpInfo(this.sessionVersion);
+    const offer = this.wrtc.remoteDescription.semanticSdpInfo;
+    const byMid = new Map(offer.getMedias().map(media => [String(media.getId()), media]));
+    for (const media of semanticSdpInfo.getMedias()) {
+      const offered = byMid.get(String(media.getId()));
+      if (offered) media.setDirection(Direction.answer(media.getDirection(), offered.getDirection()));
+    }
     this.sessionVersion += 1;
     let message = semanticSdpInfo.toString();
     message = message.replace(this.options.privateRegexp, this.options.publicIP);

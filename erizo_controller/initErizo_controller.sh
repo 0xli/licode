@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-
 set -e
-
-SCRIPT=`pwd`/$0
-FILENAME=`basename $SCRIPT`
-ROOT=`dirname $SCRIPT`
-LICODE_ROOT="$ROOT"/..
-CURRENT_DIR=`pwd`
-NVM_CHECK="$LICODE_ROOT"/scripts/checkNvm.sh
-
-. $NVM_CHECK
-
-cd $ROOT/erizoController
-nvm use
-node erizoController.js &
-
-cd $CURRENT_DIR
+ROOT=/home/linuxuser/licode
+pm2 describe erizoController >/dev/null 2>&1 && pm2 restart erizoController || pm2 start "$ROOT/ecosystem.config.cjs" --only erizoController

@@ -112,7 +112,7 @@ void ExternalOutput::syncClose() {
   cond_.notify_one();
   thread_.join();
 
-  if (audio_stream_ != nullptr && video_stream_ != nullptr && context_ != nullptr) {
+  if (context_ != nullptr && (audio_stream_ != nullptr || video_stream_ != nullptr)) {
       av_write_trailer(context_);
   }
 
@@ -203,7 +203,8 @@ void ExternalOutput::writeAudioData(char* buf, int len) {
   av_packet.data = reinterpret_cast<uint8_t*>(buf) + head->getHeaderLength();
   av_packet.size = len - head->getHeaderLength();
   av_packet.pts = timestamp_to_write;
-  av_packet.stream_index = 1;
+  // Audio-only files put this stream at index 0. A hardcoded 1 drops every sample.
+  av_packet.stream_index = audio_stream_->index;
   av_interleaved_write_frame(context_, &av_packet);   // takes ownership of the packet
 }
 
@@ -423,14 +424,13 @@ bool ExternalOutput::initContext() {
     }
 
     if (!hasVideo_) {
-        // To avoid the following matroska errors, we add CODEC_FLAG_GLOBAL_HEADER...
-        // - Codec for stream 0 does not use global headers but container format requires global headers
-        // - Only audio, video, and subtitles are supported for Matroska.
-        video_stream_ = avformat_new_stream(context_, nullptr);
-        video_stream_->codec->flags |= CODEC_FLAG_GLOBAL_HEADER;
-        context_->streams[0] = video_stream_;
+        // A codec-less dummy video stream makes avformat_write_header fail on
+        // current libav, which left audio-only recordings as a 0-byte mkv.
+        audio_stream_->codec->flags |= CODEC_FLAG_GLOBAL_HEADER;
+        context_->streams[0] = audio_stream_;
+    } else {
+        context_->streams[1] = audio_stream_;
     }
-    context_->streams[1] = audio_stream_;
   }
 
   if ( init_audio || init_video ) {

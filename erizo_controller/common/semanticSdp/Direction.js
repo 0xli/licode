@@ -40,4 +40,12 @@ Direction.reverse = (direction) => {
   }
 };
 
+// An answer can only send what the offer can receive, and vice versa.
+Direction.answer = (local, offer) => {
+  const allowed = Direction.reverse(offer);
+  if (local === Direction.SENDRECV) return allowed;
+  if (allowed === Direction.SENDRECV || local === allowed) return local;
+  return Direction.INACTIVE;
+};
+
 module.exports = Direction;

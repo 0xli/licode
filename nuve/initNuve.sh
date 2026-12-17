@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-
 set -e
-
-SCRIPT=`pwd`/$0
-FILENAME=`basename $SCRIPT`
-PATHNAME=`dirname $SCRIPT`
-ROOT=$PATHNAME/..
-NVM_CHECK="$ROOT"/scripts/checkNvm.sh
-CURRENT_DIR=`pwd`
-
-. $NVM_CHECK
-
-cd $PATHNAME/nuveAPI
-nvm use
-node nuve.js &
-
-cd $CURRENT_DIR
+ROOT=/home/linuxuser/licode
+pm2 describe nuve >/dev/null 2>&1 && pm2 restart nuve || pm2 start "$ROOT/ecosystem.config.cjs" --only nuve

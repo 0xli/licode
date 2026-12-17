@@ -1,30 +1,12 @@
 #!/usr/bin/env bash
-
-SCRIPT=`pwd`/$0
-FILENAME=`basename $SCRIPT`
-PATHNAME=`dirname $SCRIPT`
-ROOT=$PATHNAME/..
-BUILD_DIR=$ROOT/build
-CURRENT_DIR=`pwd`
-EXTRAS=$ROOT/extras
-
+set -e
+ROOT=/home/linuxuser/licode
 export PATH=$PATH:/usr/local/sbin
-
-if ! pgrep -f rabbitmq; then
-  sudo echo
-  sudo rabbitmq-server > $BUILD_DIR/rabbit.log &
-  sleep 5
+if ! pgrep -f rabbitmq >/dev/null; then
+  echo "[licode] rabbitmq is not running"
+  exit 1
 fi
-
-cd $ROOT/nuve
-./initNuve.sh
-
-sleep 5
-
-export ERIZO_HOME=$ROOT/erizo/
-
-cd $ROOT/erizo_controller
-./initErizo_controller.sh
-./initErizo_agent.sh
-
-echo [licode] Done, run ./scripts/initBasicExample.sh
+pm2 startOrReload "$ROOT/ecosystem.config.cjs"
+sleep 3
+pm2 restart erizoController
+echo "[licode] nuve erizoController erizoAgent via PM2. Meet (or basicExample) is separate."
