@@ -5,7 +5,7 @@ const makeRequester = (directory, ttlSeconds) => {
   const args = [
     '-F', '/dev/null', '-T',
     '-o', 'BatchMode=yes',
-    '-o', 'ConnectTimeout=3',
+    '-o', 'ConnectTimeout=6',
     '-o', 'StrictHostKeyChecking=yes',
     '-o', 'GlobalKnownHostsFile=/dev/null',
     '-o', `UserKnownHostsFile=${join(directory, 'known_hosts')}`,
@@ -19,7 +19,7 @@ const makeRequester = (directory, ttlSeconds) => {
     if (pending >= 24) return Promise.reject(new Error('TURN signer busy'));
     pending += 1;
     return new Promise((resolve, reject) => {
-      const options = { timeout: 4500, maxBuffer: 2048 };
+      const options = { timeout: 9000, maxBuffer: 2048 };
       const child = execFile('/usr/bin/ssh', args, options, (error, stdout) => {
         pending -= 1;
         if (error) {
