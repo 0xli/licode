@@ -1,7 +1,8 @@
 const { createHmac } = require('crypto');
-const { readFileSync } = require('fs');
+const { existsSync, readFileSync } = require('fs');
 const { homedir } = require('os');
 const { join } = require('path');
+const makeRequester = require('./requestMeetingTurn');
 
 const ttlSeconds = 24 * 60 * 60;
 const relayUrls = [
@@ -13,7 +14,26 @@ const stunUrl = 'stun:rsp.beagle.chat:3478';
 const carrierIdPattern = /^[1-9A-HJ-NP-Za-km-z]{32,60}$/;
 const walletIdPattern = /^0x[a-f0-9]{40}$/i;
 
+const isUserId = userId => typeof userId === 'string' &&
+  (carrierIdPattern.test(userId) || walletIdPattern.test(userId));
+
 const createMeetingIceServers = (log) => {
+  const requesterDirectory = join(homedir(), '.config', 'licode', 'meeting-turn-issuer');
+  if (existsSync(join(requesterDirectory, 'id_ed25519'))) {
+    const requestTurn = makeRequester(requesterDirectory, ttlSeconds);
+    return async (userId) => {
+      const stun = { urls: stunUrl };
+      if (!isUserId(userId)) return [stun];
+      try {
+        const credential = await requestTurn(userId);
+        return [{ urls: relayUrls, ...credential }, stun];
+      } catch (_) {
+        log.warn('message: meeting TURN signer unavailable, using STUN only');
+        return [stun];
+      }
+    };
+  }
+
   const secretFile = process.env.LICODE_TURN_SECRET_FILE ||
     join(homedir(), '.config', 'licode', 'oracle-turn.secret');
   let secret;
@@ -26,8 +46,7 @@ const createMeetingIceServers = (log) => {
 
   return (userId) => {
     const stun = { urls: stunUrl };
-    if (!secret || typeof userId !== 'string' ||
-        !(carrierIdPattern.test(userId) || walletIdPattern.test(userId))) return [stun];
+    if (!secret || !isUserId(userId)) return [stun];
 
     const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
     const username = `${expiry}:${userId}`;

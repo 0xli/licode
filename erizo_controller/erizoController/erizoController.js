@@ -325,15 +325,17 @@ const getSinglePCConfig = (singlePC) => {
 
 const listen = () => {
   io.sockets.use(TokenAuthenticator.bind(TokenAuthenticator, rooms));
-  io.sockets.on('connection', (socket) => {
+  io.sockets.on('connection', async (socket) => {
     log.info(`message: socket connected, socketId: ${socket.id}, `,
       logger.objectToLog(socket.options));
     const channel = socket.channel;
     if (!channel.isConnected()) {
-      channel.setConnected();
       const options = channel.options || {};
       const token = channel.token;
       try {
+        const iceServers = await meetingIceServers(token.userName);
+        if (!socket.connected || channel.isConnected()) return;
+        channel.setConnected();
         const room = rooms.getOrCreateRoom(myId, token.room, token.p2p);
         options.singlePC = getSinglePCConfig(options.singlePC);
         const client = room.createClient(channel, token, options);
@@ -363,7 +365,7 @@ const listen = () => {
           p2p: room.p2p,
           defaultVideoBW: global.config.erizoController.defaultVideoBW,
           maxVideoBW: global.config.erizoController.maxVideoBW,
-          iceServers: meetingIceServers(token.userName) });
+          iceServers });
         log.info('message: sent connected message');
       } catch (e) {
         log.warn('message: error creating Room or Client, error:', e,
