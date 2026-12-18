@@ -91,7 +91,9 @@ function getMediaInfoFromDescription(connectionDescription, semanticSdpInfo,
       const type = codec.type;
       const codecName = codec.name;
       const rate = codec.rate;
-      const encoding = codec.channels;
+      // The channel count belongs only to audio rtpmaps (RFC 4566). Erizo can report one for
+      // VP8 ("VP8/90000/2"): Chrome ignores it, Firefox finds no codec in common and drops video.
+      const encoding = mediaType === 'audio' ? codec.channels : undefined;
 
       let params = {};
       const feedback = [];

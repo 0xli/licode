@@ -802,7 +802,11 @@ SDPInfo.process = (sdp) => {
   sdp.media.forEach((md) => {
     const media = md.type;
     const mid = md.mid;
-    const port = md.port;
+    // RFC 8843: a port-0 m-section marked a=bundle-only in an offer is not rejected; it shares
+    // the BUNDLE transport. Firefox offers every m-section after the first that way, so read it
+    // as active. Otherwise a Firefox camera added to a shared connection is answered as stopped,
+    // with no codecs.
+    const port = (md.port === 0 && md.bundleOnly) ? 9 : md.port;
     const mediaInfo = new MediaInfo(mid, port, media);
     mediaInfo.protocol = md.protocol;
     mediaInfo.setXGoogleFlag(md.xGoogleFlag);

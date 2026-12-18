@@ -13,6 +13,40 @@ const PerformanceStats = require('../common/PerformanceStats');
 // Logger
 const log = logger.getLogger('ErizoJSController');
 
+// 'ready' makes erizoController announce the stream, and each subscriber then copies its
+// codecs from this publisher connection. With singlePC the connection can already be ready
+// from an earlier stream (audio), so 'ready' would fire before the renegotiation that adds
+// this stream (camera) has finished. Subscribers then offer an m=video line with no codecs:
+// Chrome rejects that offer and Firefox decodes nothing. Wait until the connection is stable
+// with this stream's msid in its remote description; give up after a short timeout.
+const PUBLISHER_NEGOTIATION_TIMEOUT_MS = 8000;
+const waitForPublisherNegotiation = (connection, label) => new Promise((resolve) => {
+  const negotiated = () => {
+    const remote = connection.currentRemoteDescription;
+    const sdp = remote && (typeof remote === 'string' ? remote : remote.sdp);
+    return connection.signalingState === 'stable' && !!sdp && !!label &&
+      sdp.indexOf(`msid:${label} `) !== -1;
+  };
+  if (!label || typeof connection.on !== 'function' || negotiated()) {
+    resolve();
+    return;
+  }
+  const started = Date.now();
+  let timer;
+  const finish = (timedOut) => {
+    clearTimeout(timer);
+    connection.removeListener('signalingstatechange', check);
+    log.info(`message: publisher negotiated before ready, label: ${label}, ` +
+      `waitedMs: ${Date.now() - started}, timedOut: ${timedOut}`);
+    resolve();
+  };
+  function check() {
+    if (negotiated()) finish(false);
+  }
+  connection.on('signalingstatechange', check);
+  timer = setTimeout(() => finish(true), PUBLISHER_NEGOTIATION_TIMEOUT_MS);
+});
+
 exports.ErizoJSController = (erizoJSId, threadPool, ioThreadPool) => {
   const that = {};
   // {streamId1: Publisher, streamId2: Publisher}
@@ -291,9 +325,10 @@ exports.ErizoJSController = (erizoJSId, threadPool, ioThreadPool) => {
       connection.onInitialized.then(() => {
         callbackRpc('callback', { type: 'initializing', connectionId: connection.id });
       });
-      connection.onReady.then(() => {
-        callbackRpc('callback', { type: 'ready' });
-      });
+      connection.onReady.then(() => waitForPublisherNegotiation(connection, options.label))
+        .then(() => {
+          callbackRpc('callback', { type: 'ready' });
+        });
       connection.onStarted.then(() => {
         callbackRpc('callback', { type: 'started' });
       });
