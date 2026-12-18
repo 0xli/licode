@@ -1,6 +1,7 @@
 #ifndef ERIZO_SRC_ERIZO_BANDWIDTH_BWDISTRIBUTIONCONFIG_H_
 #define ERIZO_SRC_ERIZO_BANDWIDTH_BWDISTRIBUTIONCONFIG_H_
 
+#include <cstdint>
 #include <vector>
 #include <string>
 

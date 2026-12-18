@@ -77,7 +77,7 @@ include_directories(${GLIB_INCLUDE_DIRS})
 find_package(Boost 1.90 CONFIG REQUIRED COMPONENTS thread regex)
 include_directories(${Boost_INCLUDE_DIRS})
 # Adding  -Wno-error=attributes for libav - an update should fix it 
-set(ERIZO_CMAKE_CXX_FLAGS "${ERIZO_CMAKE_CXX_FLAGS} -Wno-error=attributes -Wunused-but-set-variable -DBOOST_THREAD_PROVIDES_FUTURE -DBOOST_THREAD_PROVIDES_FUTURE_CONTINUATION -DBOOST_THREAD_PROVIDES_FUTURE_WHEN_ALL_WHEN_ANY -D__STDC_CONSTANT_MACROS")
+set(ERIZO_CMAKE_CXX_FLAGS "${ERIZO_CMAKE_CXX_FLAGS} -Wno-error=attributes -Wunused-but-set-variable -include cstdint -DBOOST_THREAD_PROVIDES_FUTURE -DBOOST_THREAD_PROVIDES_FUTURE_CONTINUATION -DBOOST_THREAD_PROVIDES_FUTURE_WHEN_ALL_WHEN_ANY -D__STDC_CONSTANT_MACROS")
 # GTHREAD
 find_library(GTHREAD gthread-2.0 HINTS "${THIRD_PARTY_LIB}")
 test_lib(${GTHREAD})
@@ -89,6 +89,9 @@ test_lib(${SRTP})
 # NICE
 find_library(NICE nice HINTS "${THIRD_PARTY_LIB}")
 test_lib(${NICE})
+# libnice headers include <address.h> and need the pkg-config include dir.
+pkg_check_modules(LIBNICE REQUIRED IMPORTED_TARGET nice)
+include_directories(${LIBNICE_INCLUDE_DIRS})
 
 # OPENSSL
 find_library(SSL ssl HINTS "${THIRD_PARTY_LIB}")

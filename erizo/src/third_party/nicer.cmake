@@ -1,4 +1,6 @@
 set(NICER_BUILD "${CMAKE_CURRENT_BINARY_DIR}/libdeps/nicer")
+set(NICER_SOCKET_VTBL_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nicer-nr-socket-local-vtbl.patch")
+set(NICER_SOCKET_VTBL_PATCH_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apply-nicer-socket-vtbl-patch.sh")
 ExternalProject_Add(project_nicer
   GIT_REPOSITORY "https://github.com/lynckia/nicer.git"
   GIT_TAG "1.6"
@@ -6,6 +8,7 @@ ExternalProject_Add(project_nicer
   CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=${NICER_BUILD} -DTHIRD_PARTY_LIB=${THIRD_PARTY_LIB} -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_C_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON
   DOWNLOAD_DIR "${NICER_BUILD}/src"
   INSTALL_DIR "${NICER_BUILD}/out"
+  PATCH_COMMAND "${NICER_SOCKET_VTBL_PATCH_SCRIPT}" "${NICER_SOCKET_VTBL_PATCH}"
   BUILD_BYPRODUCTS
     "${NICER_BUILD}/src/project_nicer-build/nicer/libnicer.a"
     "${NICER_BUILD}/src/project_nicer-build/third_party/nrappkit/lib/libnrappkit.a"
