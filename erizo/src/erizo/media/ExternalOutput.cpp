@@ -25,6 +25,29 @@ using std::memcpy;
 
 namespace erizo {
 
+namespace {
+bool inspectH264AnnexB(const uint8_t* data, int size, bool* has_idr, bool* has_param_set) {
+  *has_idr = false;
+  *has_param_set = false;
+  if (!data || size < 5) {
+    return false;
+  }
+  for (int i = 0; i + 4 < size; ++i) {
+    if (data[i] == 0x00 && data[i + 1] == 0x00 &&
+        data[i + 2] == 0x00 && data[i + 3] == 0x01) {
+      uint8_t nal_type = data[i + 4] & 0x1f;
+      if (nal_type == 5) {
+        *has_idr = true;
+      } else if (nal_type == 7 || nal_type == 8) {
+        *has_param_set = true;
+      }
+      i += 3;
+    }
+  }
+  return *has_idr || *has_param_set;
+}
+}  // namespace
+
 DEFINE_LOGGER(ExternalOutput, "media.ExternalOutput");
 ExternalOutput::ExternalOutput(std::shared_ptr<Worker> worker, const std::string& output_url,
                                const std::vector<RtpMap> rtp_mappings,
@@ -32,6 +55,7 @@ ExternalOutput::ExternalOutput(std::shared_ptr<Worker> worker, const std::string
   : worker_{worker}, pipeline_{Pipeline::create()}, audio_queue_{5.0, 10.0}, video_queue_{5.0, 10.0},
     recording_{false}, inited_{false}, closed_{false}, video_stream_{nullptr},
     audio_stream_{nullptr}, context_{nullptr}, output_url_{output_url}, header_written_{false},
+    waiting_for_video_keyframe_{true}, discovered_audio_pt_{-1}, discovered_video_pt_{-1},
     video_source_ssrc_{0},
     first_video_timestamp_{-1}, first_audio_timestamp_{-1},
     first_data_received_{}, video_offset_ms_{-1}, audio_offset_ms_{-1},
@@ -161,14 +185,43 @@ void ExternalOutput::receiveRawData(const RawDataPacket& /*packet*/) {
 }
 // This is called by our fec_ object once it recovers a packet.
 void ExternalOutput::OnRecoveredPacket(const uint8_t* rtp_packet, size_t rtp_packet_length) {
+  if (rtp_packet != nullptr && rtp_packet_length >= RtpHeader::MIN_SIZE &&
+      discovered_video_pt_.load(std::memory_order_relaxed) == -1) {
+    const RtpHeader* h = reinterpret_cast<const RtpHeader*>(rtp_packet);
+    uint8_t pt = h->getPayloadType();
+    if (video_maps_.find(pt) != video_maps_.end()) {
+      discovered_video_pt_.store(pt, std::memory_order_release);
+    }
+  }
   video_queue_.pushPacket((const char*)rtp_packet, rtp_packet_length);
 }
 
+void ExternalOutput::ensureCodecsDiscovered() {
+  if (hasVideo_ && video_codec_ == AV_CODEC_ID_NONE) {
+    int pt = discovered_video_pt_.load(std::memory_order_acquire);
+    if (pt >= 0) {
+      auto it = video_maps_.find(static_cast<uint>(pt));
+      if (it != video_maps_.end()) {
+        updateVideoCodec(it->second);
+      }
+    }
+  }
+  if (hasAudio_ && audio_codec_ == AV_CODEC_ID_NONE) {
+    int pt = discovered_audio_pt_.load(std::memory_order_acquire);
+    if (pt >= 0) {
+      auto it = audio_maps_.find(static_cast<uint>(pt));
+      if (it != audio_maps_.end()) {
+        updateAudioCodec(it->second);
+      }
+    }
+  }
+}
 
 void ExternalOutput::writeAudioData(char* buf, int len) {
   RtpHeader* head = reinterpret_cast<RtpHeader*>(buf);
   uint16_t current_audio_sequence_number = head->getSeqNumber();
-  if (first_audio_timestamp_ != -1 && current_audio_sequence_number != last_audio_sequence_number_ + 1) {
+  if (first_audio_timestamp_ != -1 &&
+      current_audio_sequence_number != static_cast<uint16_t>(last_audio_sequence_number_ + 1)) {
       // Something screwy.  We should always see sequence numbers incrementing monotonically.
       ELOG_DEBUG("Unexpected audio sequence number; current %d, previous %d",
                   current_audio_sequence_number, last_audio_sequence_number_);
@@ -184,6 +237,7 @@ void ExternalOutput::writeAudioData(char* buf, int len) {
     updateAudioCodec(map_iterator->second);
   }
 
+  ensureCodecsDiscovered();
   initContext();
 
   if (!header_written_ || audio_stream_ == nullptr) {
@@ -241,7 +295,8 @@ void ExternalOutput::writeVideoData(char* buf, int len) {
   RtpHeader* head = reinterpret_cast<RtpHeader*>(buf);
 
   uint16_t current_video_sequence_number = head->getSeqNumber();
-  if (current_video_sequence_number != last_video_sequence_number_ + 1) {
+  if (first_video_timestamp_ != -1 &&
+      current_video_sequence_number != static_cast<uint16_t>(last_video_sequence_number_ + 1)) {
     // Something screwy.  We should always see sequence numbers incrementing monotonically.
     ELOG_DEBUG("Unexpected video sequence number; current %d, previous %d",
               current_video_sequence_number, last_video_sequence_number_);
@@ -296,9 +351,13 @@ void ExternalOutput::maybeWriteVideoPacket(char* buf, int len) {
   depacketizer_->fetchPacket((unsigned char*)buf, len);
   bool deliver = depacketizer_->processPacket();
 
+  ensureCodecsDiscovered();
   initContext();
   if (!header_written_ || video_stream_ == nullptr) {
-    // could not init our context yet.
+    // could not init our context yet; discard completed frame cleanly so buffer stays in sync.
+    if (deliver) {
+      depacketizer_->reset();
+    }
     return;
   }
 
@@ -308,6 +367,33 @@ void ExternalOutput::maybeWriteVideoPacket(char* buf, int len) {
     if (frame_size <= 0 || frame_data == nullptr) {
       depacketizer_->reset();
       return;
+    }
+
+    bool is_keyframe = false;
+    bool is_h264_param_set = false;
+    if (video_codec_ == AV_CODEC_ID_VP8) {
+      // RFC 6386 section 9.1: bit 0 of the 3-byte frame tag is 0 for keyframes.
+      is_keyframe = ((frame_data[0] & 0x01) == 0);
+    } else if (video_codec_ == AV_CODEC_ID_H264) {
+      inspectH264AnnexB(frame_data, frame_size, &is_keyframe, &is_h264_param_set);
+      if (!is_keyframe) {
+        is_keyframe = depacketizer_->isKeyframe();
+      }
+    } else {
+      is_keyframe = depacketizer_->isKeyframe();
+    }
+
+    if (waiting_for_video_keyframe_) {
+      if (is_keyframe) {
+        waiting_for_video_keyframe_ = false;
+        if (!hasAudio_) {
+          first_video_timestamp_ = head->getTimestamp();
+        }
+      } else if (!is_h264_param_set) {
+        ELOG_DEBUG("Dropping initial video interframe while waiting for keyframe");
+        depacketizer_->reset();
+        return;
+      }
     }
 
     int64_t current_timestamp = head->getTimestamp();
@@ -337,13 +423,6 @@ void ExternalOutput::maybeWriteVideoPacket(char* buf, int len) {
       memcpy(av_packet->data, frame_data, frame_size);
       av_packet->pts = timestamp_to_write;
       av_packet->dts = timestamp_to_write;
-      bool is_keyframe = false;
-      if (video_codec_ == AV_CODEC_ID_VP8) {
-        // RFC 6386 section 9.1: bit 0 of the 3-byte frame tag is 0 for keyframes.
-        is_keyframe = ((frame_data[0] & 0x01) == 0);
-      } else {
-        is_keyframe = depacketizer_->isKeyframe();
-      }
       if (is_keyframe) {
         av_packet->flags |= AV_PKT_FLAG_KEY;
       }
@@ -584,18 +663,27 @@ void ExternalOutput::queueData(char* buffer, int length, packetType type) {
         fec_receiver_->ProcessReceivedFec();
       }
     } else {
+      if (discovered_video_pt_.load(std::memory_order_relaxed) == -1 &&
+          video_maps_.find(payloadtype) != video_maps_.end()) {
+        discovered_video_pt_.store(payloadtype, std::memory_order_release);
+      }
       video_queue_.pushPacket(buffer, length);
     }
   } else {
+    RtpHeader* h = reinterpret_cast<RtpHeader*>(buffer);
+    uint8_t payloadtype = h->getPayloadType();
+    if (discovered_audio_pt_.load(std::memory_order_relaxed) == -1 &&
+        audio_maps_.find(payloadtype) != audio_maps_.end()) {
+      discovered_audio_pt_.store(payloadtype, std::memory_order_release);
+    }
     if (audio_offset_ms_ == -1) {
       audio_offset_ms_ = ClockUtils::durationToMs(clock::now() - first_data_received_);
       ELOG_DEBUG("File %s, audio offset msec: %llu", output_url_.c_str(), audio_offset_ms_);
 
       // Let's also take a moment to set our audio queue timebase.
-      RtpHeader* h = reinterpret_cast<RtpHeader*>(buffer);
-      if (h->getPayloadType() == PCMU_8000_PT) {
+      if (payloadtype == PCMU_8000_PT) {
         audio_queue_.setTimebase(8000);
-      } else if (h->getPayloadType() == OPUS_48000_PT) {
+      } else if (payloadtype == OPUS_48000_PT) {
         audio_queue_.setTimebase(48000);
       }
     }

@@ -68,6 +68,9 @@ class ExternalOutput : public MediaSink, public RawDataReceiver, public Feedback
   AVFormatContext *context_;
   std::string output_url_;
   bool header_written_;
+  bool waiting_for_video_keyframe_;
+  std::atomic<int> discovered_audio_pt_;
+  std::atomic<int> discovered_video_pt_;
   uint32_t video_source_ssrc_;
   std::unique_ptr<Depacketizer> depacketizer_;
 
@@ -133,6 +136,7 @@ class ExternalOutput : public MediaSink, public RawDataReceiver, public Feedback
   void writeVideoData(char* buf, int len);
   void updateVideoCodec(RtpMap map);
   void updateAudioCodec(RtpMap map);
+  void ensureCodecsDiscovered();
   void maybeWriteVideoPacket(char* buf, int len);
   void initializePipeline();
   void syncClose();
