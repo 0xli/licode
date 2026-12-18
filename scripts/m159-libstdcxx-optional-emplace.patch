@@ -1,0 +1,14 @@
+--- a/call/rtp_config.cc
++++ b/call/rtp_config.cc
+@@ -254,8 +254,10 @@
+   stream_config.raw_payload = raw_payload;
+   if (!rtx.ssrcs.empty()) {
+     RTC_DCHECK_EQ(ssrcs.size(), rtx.ssrcs.size());
+-    auto& stream_config_rtx = stream_config.rtx.emplace();
++    RtpStreamConfig::Rtx stream_config_rtx;
+     stream_config_rtx.ssrc = rtx.ssrcs[index];
+     stream_config_rtx.payload_type = rtx.payload_type;
++    stream_config.rtx = stream_config_rtx;
+   }
+ 
+   return stream_config;

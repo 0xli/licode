@@ -19,8 +19,7 @@ RtpSource::RtpSource(const int mediaPort, const std::string& feedbackDir, const 
           mediaPort)));
   resolver_.reset(new udp::resolver(io_service_));
   fbSocket_.reset(new udp::socket(io_service_, udp::endpoint(udp::v4(), 0)));
-  query_.reset(new udp::resolver::query(udp::v4(), feedbackDir.c_str(), feedbackPort.c_str()));
-  iterator_ = resolver_->resolve(*query_);
+  feedback_endpoint_ = resolver_->resolve(udp::v4(), feedbackDir, feedbackPort).begin()->endpoint();
   boost::asio::ip::udp::endpoint sender_endpoint;
   socket_->async_receive_from(boost::asio::buffer(buffer_, LENGTH), sender_endpoint,
       boost::bind(&RtpSource::handleReceive, this, boost::asio::placeholders::error,
@@ -34,7 +33,7 @@ RtpSource::~RtpSource() {
 }
 
 int RtpSource::deliverFeedback_(std::shared_ptr<DataPacket> fb_packet) {
-  fbSocket_->send_to(boost::asio::buffer(fb_packet->data, fb_packet->length), *iterator_);
+  fbSocket_->send_to(boost::asio::buffer(fb_packet->data, fb_packet->length), feedback_endpoint_);
   return fb_packet->length;
 }
 

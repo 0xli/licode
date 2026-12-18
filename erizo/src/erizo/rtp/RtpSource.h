@@ -30,9 +30,8 @@ class RtpSource: public MediaSource, public FeedbackSink {
   static const int LENGTH = 1500;
   boost::scoped_ptr<boost::asio::ip::udp::socket> socket_, fbSocket_;
   boost::scoped_ptr<boost::asio::ip::udp::resolver> resolver_;
-  boost::scoped_ptr<boost::asio::ip::udp::resolver::query> query_;
-  boost::asio::ip::udp::resolver::iterator iterator_;
-  boost::asio::io_service io_service_;
+  boost::asio::ip::udp::endpoint feedback_endpoint_;
+  boost::asio::io_context io_service_;
   boost::thread rtpSource_thread_;
   char* buffer_[LENGTH];
   void handleReceive(const::boost::system::error_code& error, size_t bytes_recvd); // NOLINT

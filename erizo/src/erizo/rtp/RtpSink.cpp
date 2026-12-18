@@ -20,8 +20,7 @@ namespace erizo {
     resolver_.reset(new udp::resolver(io_service_));
     socket_.reset(new udp::socket(io_service_, udp::endpoint(udp::v4(), 0)));
     fbSocket_.reset(new udp::socket(io_service_, udp::endpoint(udp::v4(), feedbackPort)));
-    query_.reset(new udp::resolver::query(udp::v4(), url.c_str(), port.c_str()));
-    iterator_ = resolver_->resolve(*query_);
+    remote_endpoint_ = resolver_->resolve(udp::v4(), url, port).begin()->endpoint();
     sending_ = true;
     boost::asio::ip::udp::endpoint sender_endpoint;
     fbSocket_->async_receive_from(boost::asio::buffer(buffer_, LENGTH), sender_endpoint,
@@ -49,7 +48,7 @@ namespace erizo {
   }
 
   int RtpSink::sendData(char* buffer, int len) {
-    socket_->send_to(boost::asio::buffer(buffer, len), *iterator_);
+    socket_->send_to(boost::asio::buffer(buffer, len), remote_endpoint_);
     return len;
   }
 

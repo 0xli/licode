@@ -51,7 +51,7 @@ Worker::Worker(std::weak_ptr<Scheduler> scheduler, std::shared_ptr<Clock> the_cl
     : scheduler_{scheduler},
       clock_{the_clock},
       service_{},
-      service_worker_{new asio_worker::element_type(service_)},
+      service_worker_{new asio_worker::element_type(boost::asio::make_work_guard(service_))},
       closed_{false} {
 }
 
@@ -61,7 +61,7 @@ Worker::~Worker() {
 void Worker::task(Task f) {
   std::weak_ptr<Worker> weak_this = shared_from_this();
   time_point scheduled_at = clock_->now();
-  service_.dispatch([f, scheduled_at, weak_this] {
+  boost::asio::dispatch(service_, [f, scheduled_at, weak_this] {
     time_point start;
     if (auto this_ptr = weak_this.lock()) {
       start = this_ptr->clock_->now();

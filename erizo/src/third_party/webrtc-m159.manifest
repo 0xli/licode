@@ -1,0 +1,8 @@
+# Pinned WebRTC for Licode lab/webrtc-26
+# Chromium/WebRTC M159 is the current stable milestone as of 2026-12-17.
+WEBRTC_MILESTONE=159
+WEBRTC_BRANCH_HEAD=8154
+WEBRTC_GIT_URL=https://webrtc.googlesource.com/src.git
+WEBRTC_REF=refs/branch-heads/8154
+WEBRTC_COMMIT=e4a7ca72d35873b589b3b5cb85bb016c60b2534d
+# Exact commit is recorded after checkout in WEBRTC-BUILD-MANIFEST.txt

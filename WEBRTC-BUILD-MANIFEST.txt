@@ -1,0 +1,16 @@
+milestone=159
+branch_head=8154
+commit=e4a7ca72d35873b589b3b5cb85bb016c60b2534d
+checkout=/home/wli/.local/share/licode-node26-lab/libwebrtc/src
+prefix=/home/wli/.local/share/licode-node26-lab/libwebrtc-prefix
+gn_args=is_debug=false is_component_build=false rtc_include_tests=false rtc_build_examples=false rtc_build_tools=false rtc_use_h264=false use_custom_libcxx=false use_rtti=true treat_warnings_as_errors=false is_clang=true use_lld=true symbol_level=1 rtc_rust=false use_sysroot=false
+local_patch=scripts/m159-libstdcxx-nullptr_t.patch,scripts/m159-libstdcxx-optional-emplace.patch
+library=/home/wli/.local/share/licode-node26-lab/libwebrtc-prefix/lib/libwebrtc.a
+field_trials=/home/wli/.local/share/licode-node26-lab/libwebrtc-prefix/lib/field_trials.o
+built_at=2026-12-18T00:46:43Z
+clang=clang version 24.0.0git (https://chromium.googlesource.com/a/external/github.com/llvm/llvm-project c3223914b50811fb3be915840f06456acb83d096)
+lib: total 99140
+lib: -rw-rw-r-- 1 wli wli   135008 Dec 17 17:46 field_trials.o
+lib: -rw-rw-r-- 1 wli wli      158 Dec 17 17:46 libfield_trials.a
+lib: -rwxrwxr-x 1 wli wli  2105480 Dec 17 17:48 liblicode_m159.so
+lib: -rw-rw-r-- 1 wli wli 99270588 Dec 17 16:45 libwebrtc.a

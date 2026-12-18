@@ -31,9 +31,8 @@ class RtpSink: public MediaSink, public FeedbackSource {
   boost::scoped_ptr<boost::asio::ip::udp::socket> socket_, fbSocket_;
   boost::scoped_ptr<boost::asio::ip::udp::resolver> resolver_;
 
-  boost::scoped_ptr<boost::asio::ip::udp::resolver::query> query_;
-  boost::asio::ip::udp::resolver::iterator iterator_;
-  boost::asio::io_service io_service_;
+  boost::asio::ip::udp::endpoint remote_endpoint_;
+  boost::asio::io_context io_service_;
 
   boost::thread send_Thread_, receive_Thread_;
   boost::condition_variable cond_;
