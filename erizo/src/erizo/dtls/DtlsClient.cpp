@@ -35,7 +35,7 @@ const char* DtlsSocketContext::DefaultSrtpProfile = "SRTP_AES128_CM_SHA1_80";
 X509 *DtlsSocketContext::mCert = nullptr;
 EVP_PKEY *DtlsSocketContext::privkey = nullptr;
 
-static const int KEY_LENGTH = 1024;
+static const int KEY_LENGTH = 2048;
 
 static std::mutex* array_mutex;
 
@@ -185,7 +185,7 @@ int createCert(const std::string& pAor, int expireDays, int keyLen, X509*& outCe
   std::string aor = "sip:" + pAor;
 
   // Make sure that necessary algorithms exist:
-  assert(EVP_sha1());
+  assert(EVP_sha256());
 
   EVP_PKEY* privkey = EVP_PKEY_new();
   assert(privkey);
@@ -195,7 +195,8 @@ int createCert(const std::string& pAor, int expireDays, int keyLen, X509*& outCe
   BIGNUM* exponent = BN_new();
   BN_set_word(exponent, 0x10001);
 
-  RSA_generate_key_ex(rsa, KEY_LENGTH, exponent, NULL);
+  const int bits = keyLen > 0 ? keyLen : KEY_LENGTH;
+  RSA_generate_key_ex(rsa, bits, exponent, NULL);
 
   // RSA* rsa = RSA_generate_key(keyLen, RSA_F4, NULL, NULL);
   assert(rsa);    // couldn't make key pair
@@ -253,7 +254,7 @@ int createCert(const std::string& pAor, int expireDays, int keyLen, X509*& outCe
 
     // TODO(javier) add extensions NID_subject_key_identifier and NID_authority_key_identifier
 
-    ret = X509_sign(cert, privkey, EVP_sha1());
+    ret = X509_sign(cert, privkey, EVP_sha256());
     assert(ret);
 
     outCert = cert;
@@ -278,6 +279,7 @@ int createCert(const std::string& pAor, int expireDays, int keyLen, X509*& outCe
     assert(r == 1);
 
     SSL_CTX_set_cipher_list(mContext, "ALL:!ADH:!LOW:!EXP:!MD5:@STRENGTH");
+    SSL_CTX_set_min_proto_version(mContext, DTLS1_2_VERSION);
 
     SSL_CTX_set_info_callback(mContext, SSLInfoCallback);
 
@@ -316,12 +318,12 @@ int createCert(const std::string& pAor, int expireDays, int keyLen, X509*& outCe
         SSL_library_init();
         SSL_load_error_strings();
         ERR_load_crypto_strings();
-        createCert("sip:licode@lynckia.com", 365, 1024, DtlsSocketContext::mCert, DtlsSocketContext::privkey);
+        createCert("sip:licode@lynckia.com", 365, KEY_LENGTH, DtlsSocketContext::mCert, DtlsSocketContext::privkey);
       }
 #else
       if (DtlsSocketContext::mCert == nullptr) {
         OPENSSL_init_ssl(0, NULL);
-        createCert("sip:licode@lynckia.com", 365, 1024, DtlsSocketContext::mCert, DtlsSocketContext::privkey);
+        createCert("sip:licode@lynckia.com", 365, KEY_LENGTH, DtlsSocketContext::mCert, DtlsSocketContext::privkey);
       }
 #endif
     }

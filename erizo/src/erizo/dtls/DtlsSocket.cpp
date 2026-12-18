@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -147,8 +148,13 @@ void DtlsSocket::doHandshakeIteration() {
     default:
       ELOG_ERROR("message: SSL error %d", ssl_error_code);
       char error_string_buffer[1024];
-
-      ERR_error_string_n(ssl_error_code, error_string_buffer, sizeof(error_string_buffer));
+      unsigned long openssl_error = ERR_get_error();  // NOLINT
+      if (openssl_error != 0) {
+        ERR_error_string_n(openssl_error, error_string_buffer, sizeof(error_string_buffer));
+      } else {
+        snprintf(error_string_buffer, sizeof(error_string_buffer),
+                 "SSL_get_error=%d SSL_do_handshake=%d", ssl_error_code, return_value);
+      }
 
       mSocketContext->handshakeFailed(error_string_buffer);
       // Note: need to fall through to propagate alerts, if any

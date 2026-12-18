@@ -32,6 +32,7 @@ global.config.erizoController.ssl_cert =
 global.config.erizoController.sslCaCerts =
   global.config.erizoController.sslCaCerts || undefined;
 global.config.erizoController.listen_port = global.config.erizoController.listen_port || 8080;
+global.config.erizoController.listen_host = global.config.erizoController.listen_host || '';
 global.config.erizoController.listen_ssl = global.config.erizoController.listen_ssl || false;
 global.config.erizoController.turnServer = global.config.erizoController.turnServer || undefined;
 global.config.erizoController.warning_n_rooms = global.config.erizoController.warning_n_rooms || 15;
@@ -174,7 +175,14 @@ const io = new Server(server, {
   },
 });
 
-io.listen(global.config.erizoController.listen_port);
+if (global.config.erizoController.listen_host) {
+  server.listen(
+    global.config.erizoController.listen_port,
+    global.config.erizoController.listen_host,
+  );
+} else {
+  io.listen(global.config.erizoController.listen_port);
+}
 
 let myId;
 const rooms = new Rooms(amqper, ecch);

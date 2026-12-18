@@ -82,5 +82,10 @@ app.use((req, res) => {
 });
 
 const nuvePort = config.nuve.port || 3000;
+const nuveHost = config.nuve.host;
 
-app.listen(nuvePort);
+if (nuveHost) {
+  app.listen(nuvePort, nuveHost);
+} else {
+  app.listen(nuvePort);
+}
