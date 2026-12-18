@@ -6,6 +6,9 @@ ExternalProject_Add(project_nicer
   CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=${NICER_BUILD} -DTHIRD_PARTY_LIB=${THIRD_PARTY_LIB} -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_C_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON
   DOWNLOAD_DIR "${NICER_BUILD}/src"
   INSTALL_DIR "${NICER_BUILD}/out"
+  BUILD_BYPRODUCTS
+    "${NICER_BUILD}/src/project_nicer-build/nicer/libnicer.a"
+    "${NICER_BUILD}/src/project_nicer-build/third_party/nrappkit/lib/libnrappkit.a"
 )
 
 add_library(nicer STATIC IMPORTED)
